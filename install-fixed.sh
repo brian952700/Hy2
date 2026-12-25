@@ -91,13 +91,13 @@ ask_port() {
   fi
 }
 
-ask_reality_target() {
+ask_tls_name() {
   while :; do
-    printf '  %s› REALITY 目标域名 [addons.mozilla.org]：%s' "$C_BLUE" "$C_RESET" > /dev/tty
+    printf '  %s› TLS 证书名 (SNI) [hy2.invalid]：%s' "$C_BLUE" "$C_RESET" > /dev/tty
     if ! IFS= read -r DOMAIN < /dev/tty; then
-      fail '无法读取 REALITY 目标域名，请在交互式终端中重新执行。'
+      fail '无法读取 TLS 证书名 (SNI)，请在交互式终端中重新执行。'
     fi
-    DOMAIN=${DOMAIN:-addons.mozilla.org}
+    DOMAIN=${DOMAIN:-hy2.invalid}
     if [ "${#DOMAIN}" -le 253 ] && printf '%s\n' "$DOMAIN" |
         LC_ALL=C grep -Eq '^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'; then
       DOMAIN=$(printf '%s' "$DOMAIN" | LC_ALL=C tr '[:upper:]' '[:lower:]')
@@ -109,24 +109,33 @@ ask_reality_target() {
 
 make_initial_config() {
   python3 - "$PORT" "$DOMAIN" > "$STAGE/config.json" <<'INITIAL_CONFIG' || fail '无法生成初始配置。'
-import base64
+import datetime
 import json
 import secrets
 import sys
-import uuid
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
-private = X25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+key = ec.generate_private_key(ec.SECP256R1())
+name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Hy2")])
+now = datetime.datetime.now(datetime.timezone.utc)
+cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .serial_number(x509.random_serial_number()).public_key(key.public_key())
+        .not_valid_before(now - datetime.timedelta(minutes=10))
+        .not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(sys.argv[2])]), critical=False)
+        .sign(key, hashes.SHA256()))
+pem = serialization.Encoding.PEM
 print(json.dumps({
   "log": {"level": "warn"},
   "inbounds": [{
-    "type": "vless", "tag": "reality-in", "listen": "::", "listen_port": int(sys.argv[1]),
-    "users": [{"uuid": str(uuid.uuid4()), "name": "admin", "flow": "xtls-rprx-vision"}],
-    "tls": {"enabled": True, "server_name": sys.argv[2], "reality": {
-      "enabled": True, "handshake": {"server": sys.argv[2], "server_port": 443},
-      "private_key": base64.urlsafe_b64encode(private).decode().rstrip("="), "short_id": [secrets.token_hex(8)]
-    }}
+    "type": "hysteria2", "tag": "hy2-in", "listen": "::", "listen_port": int(sys.argv[1]),
+    "users": [{"password": secrets.token_urlsafe(32), "name": "admin"}],
+    "tls": {"enabled": True, "server_name": sys.argv[2],
+            "certificate": cert.public_bytes(pem).decode(),
+            "key": key.private_bytes(pem, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()).decode()}
   }],
   "outbounds": [{"type": "direct", "tag": "direct"}],
   "route": {"final": "direct", "rules": []}
@@ -138,13 +147,13 @@ write_service() {
   if [ "$SERVICE_MANAGER" = systemd ]; then
     cat > "$STAGE/service" << 'UNIT'
 [Unit]
-Description=sing-box VLESS REALITY Service
+Description=sing-box Hysteria 2 Service
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=exec
-ExecStart=/opt/sing-box-reality/sing-box run -c /opt/sing-box-reality/config.json
+ExecStart=/opt/sing-box-hy2/sing-box run -c /opt/sing-box-hy2/config.json
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -155,12 +164,12 @@ UNIT
   else
     cat > "$STAGE/service" << 'RC'
 #!/sbin/openrc-run
-name=sing-box-reality
-description="sing-box VLESS REALITY Service"
+name=sing-box-hy2
+description="sing-box Hysteria 2 Service"
 supervisor=supervise-daemon
-command=/opt/sing-box-reality/sing-box
-command_args="run -c /opt/sing-box-reality/config.json"
-pidfile=/run/sing-box-reality.pid
+command=/opt/sing-box-hy2/sing-box
+command_args="run -c /opt/sing-box-hy2/config.json"
+pidfile=/run/sing-box-hy2.pid
 respawn_delay=2
 respawn_max=5
 respawn_period=60
@@ -221,16 +230,16 @@ import time
 
 stage = Path(sys.argv[1])
 systemd = sys.argv[2] == "systemd"
-root = Path("/opt/sing-box-reality")
-service = Path("/etc/systemd/system/sing-box-reality.service" if systemd else "/etc/init.d/sing-box-reality")
+root = Path("/opt/sing-box-hy2")
+service = Path("/etc/systemd/system/sing-box-hy2.service" if systemd else "/etc/init.d/sing-box-hy2")
 binary = root / "sing-box"
 config = root / "config.json"
 xy = Path("/usr/local/bin/xy")
 owned = root / ".installer-owned"
-owner = "brian952700/sing-box-reality"
-transaction = root.parent / ".sing-box-reality-install-transaction"
+owner = "brian952700/Hy2"
+transaction = root.parent / ".sing-box-hy2-install-transaction"
 journal = transaction / "journal.json"
-uninstall_pending = root.parent / ".sing-box-reality-uninstall-pending"
+uninstall_pending = root.parent / ".sing-box-hy2-uninstall-pending"
 paths = {"binary": binary, "config": config, "service": service, "xy": xy, "owned": owned}
 recover_only = sys.argv[3] == "recover"
 binary_hash, xy_hash = sys.argv[4:6]
@@ -268,12 +277,12 @@ def command(*args, check=True, capture=False, timeout=45):
 def active(*, restoring=False):
     if not restoring and manager and service.exists():
         return manager["checked_running"]("systemd" if systemd else "openrc")
-    args = ("systemctl", "is-active", "sing-box-reality.service") if systemd else ("rc-service", "sing-box-reality", "status")
+    args = ("systemctl", "is-active", "sing-box-hy2.service") if systemd else ("rc-service", "sing-box-hy2", "status")
     result = command(*args, check=False, capture=True, timeout=5)
     if systemd and result.stdout.strip() in {"activating", "deactivating", "reloading"}:
         raise RuntimeError("sing-box 服务正在切换状态，请稍后重试。")
     if not systemd and service.exists() and result.returncode not in {0, 3, 16, 32, 64}:
-        raise RuntimeError("OpenRC 状态不明确，请检查 rc-service sing-box-reality status 后重试。")
+        raise RuntimeError("OpenRC 状态不明确，请检查 rc-service sing-box-hy2 status 后重试。")
     if systemd and result.returncode not in {0, 3, 4}:
         raise RuntimeError(result.stderr.strip() or "无法查询 sing-box 服务状态。")
     return result.returncode == 0
@@ -281,29 +290,29 @@ def active(*, restoring=False):
 
 def boot_enabled():
     if systemd:
-        result = command("systemctl", "is-enabled", "sing-box-reality.service", check=False, capture=True, timeout=5)
+        result = command("systemctl", "is-enabled", "sing-box-hy2.service", check=False, capture=True, timeout=5)
         state = result.stdout.strip()
         if state not in {"enabled", "enabled-runtime", "static", "indirect", "disabled", "not-found", ""}:
             raise RuntimeError(f"sing-box 自启状态无法安全调整：{state}")
         if not state and service.exists():
             raise RuntimeError(result.stderr.strip() or "无法查询 sing-box 自启状态。")
         return state == "enabled"
-    return Path("/etc/runlevels/default/sing-box-reality").is_symlink()
+    return Path("/etc/runlevels/default/sing-box-hy2").is_symlink()
 
 
 def set_boot(enable):
     if systemd:
-        command("systemctl", "enable" if enable else "disable", "sing-box-reality.service")
+        command("systemctl", "enable" if enable else "disable", "sing-box-hy2.service")
     else:
-        command("rc-update", "add" if enable else "del", "sing-box-reality", "default")
+        command("rc-update", "add" if enable else "del", "sing-box-hy2", "default")
         command("rc-update", "-u", "show", "default")
 
 
 def service_action(action):
     if systemd:
-        command("systemctl", action, "sing-box-reality.service")
+        command("systemctl", action, "sing-box-hy2.service")
     else:
-        command("rc-service", "sing-box-reality", action)
+        command("rc-service", "sing-box-hy2", action)
 
 
 def reload_service():
@@ -359,7 +368,7 @@ def restore():
     # A timed-out service command can still have work queued in the service manager.
     if saved["service_changed"]:
         if systemd:
-            command("systemctl", "stop", "sing-box-reality.service", check=False)
+            command("systemctl", "stop", "sing-box-hy2.service", check=False)
             if active(restoring=True):
                 raise RuntimeError("回滚前无法停止 sing-box 服务。")
         elif service.exists() and active(restoring=True):
@@ -386,12 +395,12 @@ def restore():
 
 def inbound_port(path):
     data = json.loads(path.read_text(encoding="utf-8"))
-    inbounds = [entry for entry in data["inbounds"] if entry.get("type") == "vless"]
+    inbounds = [entry for entry in data["inbounds"] if entry.get("type") == "hysteria2"]
     if len(inbounds) != 1:
-        raise ValueError("用户管理需要恰好一个 VLESS 入站。")
+        raise ValueError("用户管理需要恰好一个 Hysteria 2 入站。")
     port = inbounds[0].get("listen_port")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("VLESS 入站需要使用单一 TCP 端口。")
+    if type(port) is not int or not 10000 <= port <= 65535:
+        raise ValueError("Hysteria 2 入站需要使用单一 UDP 端口。")
     return port
 
 
@@ -428,14 +437,14 @@ def wait_for_service(port):
         checker["wait_for_listener"]([port], timeout=12)
     else:
         # Offline recovery can predate xy. Verify the restored service and
-        # wait for the TCP listener without importing unverified local code.
+        # wait for the UDP listener without importing unverified local code.
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+            for table in (Path("/proc/net/udp"), Path("/proc/net/udp6")):
                 if not table.is_file():
                     continue
                 with table.open(encoding="ascii") as source:
-                    if any(len(row) > 3 and row[3] == "0A" and row[1].endswith(f":{port:04X}")
+                    if any(len(row) > 3 and row[3] == "07" and row[1].endswith(f":{port:04X}")
                            for row in map(str.split, source)):
                         break
             else:
@@ -443,7 +452,7 @@ def wait_for_service(port):
                 continue
             break
         else:
-            raise RuntimeError(f"恢复后未检测到 TCP {port} 监听。")
+            raise RuntimeError(f"恢复后未检测到 UDP {port} 监听。")
     if not active(restoring=recover_only):
         raise RuntimeError("检测到监听后，sing-box 服务仍未保持运行。")
 
@@ -570,13 +579,13 @@ def update():
                     operation = "重启" if was_active else "启动"
                     print(f"  正在{operation} sing-box 服务…", flush=True)
                     service_action("restart" if was_active else "start")
-                    print(f"  正在检查 TCP {port} 监听…", flush=True)
+                    print(f"  正在检查 UDP {port} 监听…", flush=True)
                     wait_for_service(port)
                     manager["show_progress"](f"✓ sing-box 已{operation}，监听端口已就绪。")
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                     if systemd:
                         try:
-                            command("journalctl", "-u", "sing-box-reality.service", "-n", "20", "--no-pager", check=False, timeout=5)
+                            command("journalctl", "-u", "sing-box-hy2.service", "-n", "20", "--no-pager", check=False, timeout=5)
                         except (OSError, subprocess.SubprocessError):
                             pass
                     raise
@@ -595,7 +604,7 @@ def update():
     if not previous_install:
         (stage / "show-links").touch()
     print(f"\n── {'升级完成' if previous_install else '安装完成'} ──\n")
-    print(f"  监听端口    {port} / TCP")
+    print(f"  监听端口    {port} / UDP")
     print(f"  配置文件    {config}")
     if not previous_install:
         print("  初始用户    admin")
@@ -603,13 +612,13 @@ def update():
     state_text = manager["color"]("● 运行中", "32") if was_active or service_changed else manager["color"]("● 保持停止", "33")
     print(f"  服务状态    {state_text}")
     print(f"  开机自启    {'启用' if was_enabled or boot_change else '保持关闭'}")
-    print(f"  请在主机防火墙和云安全组放行 TCP {port}。", flush=True)
+    print(f"  请在主机防火墙和云安全组放行 UDP {port}。", flush=True)
 
 
 signal.signal(signal.SIGTERM, abort_signal)
 signal.signal(signal.SIGHUP, abort_signal)
 try:
-    with locked(root.parent / ".sing-box-reality-install.lock"):
+    with locked(root.parent / ".sing-box-hy2-install.lock"):
         if root.is_dir() and not root.is_symlink():
             # Also coordinate with an older xy that is already saving a change.
             with locked(root / ".users.lock"):
@@ -628,7 +637,7 @@ verified_file() {
 }
 
 prepare_files() {
-  if [ -x /opt/sing-box-reality/sing-box ] && verified_file /opt/sing-box-reality/sing-box "$BINARY_SHA256"; then
+  if [ -x /opt/sing-box-hy2/sing-box ] && verified_file /opt/sing-box-hy2/sing-box "$BINARY_SHA256"; then
     ok "sing-box $SB_VERSION 已校验，跳过下载和解压"
   else
     download_core
@@ -642,8 +651,8 @@ prepare_files() {
   else
     cat > "$STAGE/xy" <<'XY_MANAGER'
 #!/usr/bin/env python3
-# Managed by brian952700/sing-box-reality.
-"""Manage named users in an installed sing-box VLESS inbound."""
+# Managed by brian952700/Hy2.
+"""Manage named users in an installed sing-box Hysteria 2 inbound."""
 import argparse
 import base64
 import binascii
@@ -663,16 +672,17 @@ import sys
 import tempfile
 import time
 import uuid
+import secrets
 from urllib.parse import quote, urlencode, urlsplit, unquote, parse_qsl
 
-ROOT = Path("/opt/sing-box-reality")
+ROOT = Path("/opt/sing-box-hy2")
 CONFIG = ROOT / "config.json"
 BINARY = ROOT / "sing-box"
-LOCK = Path("/opt/.sing-box-reality-install.lock")
-UNINSTALL_PENDING = Path("/opt/.sing-box-reality-uninstall-pending")
-INSTALL_TRANSACTION = Path("/opt/.sing-box-reality-install-transaction")
+LOCK = Path("/opt/.sing-box-hy2-install.lock")
+UNINSTALL_PENDING = Path("/opt/.sing-box-hy2-uninstall-pending")
+INSTALL_TRANSACTION = Path("/opt/.sing-box-hy2-install-transaction")
 XY = Path("/usr/local/bin/xy")
-OWNER = "brian952700/sing-box-reality"
+OWNER = "brian952700/Hy2"
 XY_HEADER = f"# Managed by {OWNER}.".encode()
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -719,7 +729,7 @@ def managed_pids(manager, timeout):
     if manager == "systemd":
         try:
             result = subprocess.run(
-                ("systemctl", "show", "--property=MainPID", "--value", "sing-box-reality.service"),
+                ("systemctl", "show", "--property=MainPID", "--value", "sing-box-hy2.service"),
                 capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
                 check=True,
             )
@@ -729,7 +739,7 @@ def managed_pids(manager, timeout):
             return []
 
     try:
-        supervisor = Path("/run/sing-box-reality.pid").read_text(encoding="ascii").strip()
+        supervisor = Path("/run/sing-box-hy2.pid").read_text(encoding="ascii").strip()
         if not supervisor.isdecimal():
             return []
         children = Path(f"/proc/{supervisor}/task/{supervisor}/children")
@@ -762,13 +772,13 @@ def openrc_children(supervisor):
 def listener_pid(ports, pids):
     """Return the PID of sing-box if it owns a listening socket on each port."""
     sockets = {}
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+    for table in ("/proc/net/udp", "/proc/net/udp6"):
         try:
             with open(table, encoding="ascii") as source:
                 next(source, None)
                 for line in source:
                     fields = line.split()
-                    if len(fields) < 10 or fields[3] != "0A":
+                    if len(fields) < 10 or fields[3] != "07":
                         continue
                     port = int(fields[1].rsplit(":", 1)[1], 16)
                     if port in ports:
@@ -804,7 +814,7 @@ def listener_pid(ports, pids):
 def wait_for_listener(ports, timeout=12):
     ports = {int(port) for port in ports}
     if not ports:
-        raise ValueError("没有可检查的 sing-box TCP 监听端口。")
+        raise ValueError("没有可检查的 sing-box UDP 监听端口。")
     manager = service_manager()
     deadline = time.monotonic() + timeout
     previous_pid = None
@@ -816,16 +826,16 @@ def wait_for_listener(ports, timeout=12):
         previous_pid = pid
         time.sleep(max(0, min(0.35, deadline - time.monotonic())))
     port_list = ", ".join(str(port) for port in sorted(ports))
-    raise ValueError(f"sing-box 未在规定时间内监听 TCP {port_list}。")
+    raise ValueError(f"sing-box 未在规定时间内监听 UDP {port_list}。")
 
 
 def service_state(manager):
     if manager == "openrc":
-        code = command("rc-service", "sing-box-reality", "status", timeout=5, check=False, quiet=True).returncode
+        code = command("rc-service", "sing-box-hy2", "status", timeout=5, check=False, quiet=True).returncode
         return {0: "运行中", 3: "已停止", 4: "停止中", 8: "启动中", 16: "未激活",
                 32: "已崩溃", 64: "失去监管"}.get(code, "状态未知")
     query = subprocess.run(
-        ("systemctl", "is-active", "sing-box-reality.service"), capture_output=True, text=True,
+        ("systemctl", "is-active", "sing-box-hy2.service"), capture_output=True, text=True,
         timeout=5, stdin=subprocess.DEVNULL,
     )
     return {"active": "运行中", "inactive": "已停止", "failed": "运行失败",
@@ -842,7 +852,7 @@ def checked_running(manager):
             return state == "运行中"
         if state not in ("启动中", "停止中", "重载中"):
             break
-    check = "rc-service sing-box-reality status" if manager == "openrc" else "systemctl status sing-box-reality"
+    check = "rc-service sing-box-hy2 status" if manager == "openrc" else "systemctl status sing-box-hy2"
     raise ValueError(f"sing-box {state}，暂不修改配置。请执行 {check} 检查，或在菜单选择 7 重启。")
 
 
@@ -855,7 +865,7 @@ def validate_config(binary, path, progress):
     diagnostic = f"可在本机执行 {binary} check -c {path} 查看详情。"
     if result.returncode:
         reason = next((line for line in reversed(lines) if line.strip()), "未返回诊断信息")
-        reason = re.sub(r"(?i)\b(?:vless|ss)://\S+|[a-zA-Z0-9_-]{32,}|"
+        reason = re.sub(r"(?i)\b(?:hysteria2|hy2|vless|ss)://\S+|[a-zA-Z0-9_-]{32,}|"
                         r"(?i:\b(?:password|private_?key|short_?ids?|id)\b).*", "[已隐藏]", reason)
         reason = "".join(ch for ch in reason if ch.isprintable())[:240]
         raise ValueError(f"配置校验失败（退出码 {result.returncode}）{reason}")
@@ -879,8 +889,8 @@ def validate_config(binary, path, progress):
 
 
 def restart_command():
-    return (("rc-service", "sing-box-reality", "restart") if service_manager() == "openrc"
-            else ("systemctl", "restart", "sing-box-reality"))
+    return (("rc-service", "sing-box-hy2", "restart") if service_manager() == "openrc"
+            else ("systemctl", "restart", "sing-box-hy2"))
 
 
 def restart_and_check(restart, port, progress):
@@ -1000,9 +1010,9 @@ def manage(action, name=None, progress=lambda message: None, expected_id=None,
         original = CONFIG.read_bytes()
         config = json.loads(original)
         inbounds = [item for item in config["inbounds"]
-                    if item.get("type") == "vless"]
+                    if item.get("type") == "hysteria2"]
         if len(inbounds) != 1:
-            raise ValueError("配置必须恰好包含一个 VLESS 入站。")
+            raise ValueError("配置必须恰好包含一个 Hysteria 2 入站。")
         if action == "restart":
             port = inbounds[0]["listen_port"]
             validate_config(BINARY, CONFIG, progress)
@@ -1029,7 +1039,7 @@ def manage(action, name=None, progress=lambda message: None, expected_id=None,
         if action == "remove":
             if len(matches) != 1:
                 raise ValueError("找不到该用户名，或用户名重复。")
-            if expected_id is not None and matches[0]['uuid'] != expected_id:
+            if expected_id is not None and matches[0]['password'] != expected_id:
                 raise ValueError('用户已变更，请重新选择。')
             if len(clients) == 1:
                 raise ValueError("至少保留一名用户。")
@@ -1046,10 +1056,9 @@ def manage(action, name=None, progress=lambda message: None, expected_id=None,
                 client = unnamed[0]
                 client["name"] = name
             else:
-                client = {"name": name, "uuid": str(uuid.uuid4()),
-                          "flow": "xtls-rprx-vision"}
+                client = {"name": name, "password": secrets.token_urlsafe(32)}
                 clients.append(client)
-            result = f'{name}\t{client["uuid"]}'
+            result = f'{name}\t{client["password"]}'
         save(config, original, inbounds[0]["listen_port"], progress)
         return result
 
@@ -1066,10 +1075,10 @@ def color(value, code):
 def display_users(users):
     names = [client.get("name") or "（未命名）" for client in users]
     width = max([8, *(len(name) + (5 if name == "（未命名）" else 0) for name in names)])
-    print(color(f"{'#':>3}  {'Username':<{width}}  UUID", "36"))
+    print(color(f"{'#':>3}  {'Username':<{width}}  Password", "36"))
     for index, (name, client) in enumerate(zip(names, users), 1):
         columns = len(name) + (5 if name == "（未命名）" else 0)
-        print(f"{index:>3}  {name}{' ' * (width - columns)}  {client['uuid']}")
+        print(f"{index:>3}  {name}{' ' * (width - columns)}  {client['password']}")
     print(f"\n共 {len(users)} 位用户。")
 
 
@@ -1148,38 +1157,28 @@ def display_links(inbound, user_id=None):
     if user_id is None:
         display_users(clients)
     else:
-        clients = [client for client in clients if client["uuid"] == user_id]
+        clients = [client for client in clients if client["password"] == user_id]
         if not clients:
             raise ValueError("该用户已不在当前配置中。")
     if not clients:
         return
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
     tls = inbound["tls"]
-    reality = tls["reality"]
-    private = X25519PrivateKey.from_private_bytes(base64.urlsafe_b64decode(reality["private_key"] + "="))
-    raw = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    public_key = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-    ids = reality["short_id"]
-    sid = ids[0] if isinstance(ids, list) else ids
-
+    cert = x509.load_pem_x509_certificate(tls["certificate"].encode())
+    pin = cert.fingerprint(hashes.SHA256()).hex()
+    params = {"sni": tls["server_name"], "pinSHA256": pin, "insecure": "1"}
+    print(color("仅用于支持 pinSHA256 的客户端。导入后务必核对证书指纹，忽略指纹会失去身份验证！", "33"))
+    print(f"SHA-256  {pin}")
     server = server_address()
     if server == "YOUR_SERVER_IP":
         print(color("无法检测公网 IPv4，请将链接中的 YOUR_SERVER_IP 替换为节点地址。", "33"))
 
     for client in clients:
         name = client.get("name") or "未命名"
-        params = {
-            "encryption": "none", "security": "reality",
-            "sni": tls.get("server_name") or reality["handshake"]["server"], "fp": "chrome",
-            "pbk": public_key, "sid": sid,
-            "type": "tcp",
-        }
-        if client.get("flow"):
-            params["flow"] = client["flow"]
         print(color(f"\n{name}", "36"))
-        print(f"vless://{quote(client['uuid'], safe='')}@{server}:{inbound['listen_port']}"
-              f"?{urlencode(params)}#{quote(name, safe='')}")
+        print(f"hysteria2://{quote(client['password'], safe='')}@{server}:{inbound['listen_port']}"
+              f"/?{urlencode(params)}#{quote(name, safe='')}")
 
 
 def display_added_link(user_id):
@@ -1203,13 +1202,13 @@ def xy_is_owned():
 def uninstall():
     manager = service_manager()
     if manager == "openrc":
-        service = Path("/etc/init.d/sing-box-reality")
-        stop = ("rc-service", "sing-box-reality", "stop")
-        disable = ("rc-update", "del", "sing-box-reality", "default")
+        service = Path("/etc/init.d/sing-box-hy2")
+        stop = ("rc-service", "sing-box-hy2", "stop")
+        disable = ("rc-update", "del", "sing-box-hy2", "default")
     else:
-        service = Path("/etc/systemd/system/sing-box-reality.service")
-        stop = ("systemctl", "stop", "sing-box-reality.service")
-        disable = ("systemctl", "disable", "sing-box-reality.service")
+        service = Path("/etc/systemd/system/sing-box-hy2.service")
+        stop = ("systemctl", "stop", "sing-box-hy2.service")
+        disable = ("systemctl", "disable", "sing-box-hy2.service")
 
     print(color("\n将停止 sing-box、取消开机自启，并永久删除以下内容：", "33"))
     print(f"  {service}\n  {ROOT}（含程序、配置和全部用户）\n  {XY}（若由本安装器创建）\n")
@@ -1249,12 +1248,12 @@ def uninstall():
             if extra:
                 print(color("还将删除额外文件或目录：" + "、".join(extra), "33"))
             if (extra or not marker.exists()) and not pending:
-                if input("确认清空整个目录请输入 /opt/sing-box-reality，回车取消：").strip() != str(ROOT):
+                if input("确认清空整个目录请输入 /opt/sing-box-hy2，回车取消：").strip() != str(ROOT):
                     print("已取消卸载。")
                     return False
             print(color("正在停止服务并取消开机自启…", "36"), flush=True)
             command(*stop)
-            if manager == "systemd" or Path("/etc/runlevels/default/sing-box-reality").is_symlink():
+            if manager == "systemd" or Path("/etc/runlevels/default/sing-box-hy2").is_symlink():
                 command(*disable)
             if not pending:
                 with tempfile.TemporaryDirectory(prefix=".uninstall-", dir=UNINSTALL_PENDING.parent) as directory:
@@ -1487,7 +1486,7 @@ def apply_egress(config, inbound, selected_ids, outbound):
         raise ValueError("原配置缺少默认出口，请先检查 outbounds。")
     clients = inbound["users"]
     selected_ids = set(selected_ids)
-    selected = [client for client in clients if client["uuid"] in selected_ids]
+    selected = [client for client in clients if client["password"] in selected_ids]
     if not selected or len(selected) != len(selected_ids):
         raise ValueError("选中的用户已变更，请重新选择。")
     if inbound.get("tag") and sum(item.get("tag") == inbound["tag"]
@@ -1544,7 +1543,7 @@ def describe_egress(outbound):
 
 def configure_egress():
     config, revision = manage("snapshot")
-    inbound = next(item for item in config["inbounds"] if item.get("type") == "vless")
+    inbound = next(item for item in config["inbounds"] if item.get("type") == "hysteria2")
     users = inbound["users"]
     print(color("\n── 为用户配置出口 ──\n", "36"))
     exits = {item.get("tag"): item for item in config.get("outbounds", [])}
@@ -1594,7 +1593,7 @@ def configure_egress():
         print("已取消。")
         return
     message = manage("egress", expected_config=revision,
-                     selected_ids=[user["uuid"] for user in selected_users], outbound=outbound,
+                     selected_ids=[user["password"] for user in selected_users], outbound=outbound,
                      progress=show_progress)
     print(color("\n✓ " + message, "32"))
 
@@ -1611,14 +1610,14 @@ def menu_header():
         manager = service_manager()
         state = service_state(manager)
         if manager == "openrc":
-            boot = "已启用" if Path("/etc/runlevels/default/sing-box-reality").is_symlink() else "已关闭"
+            boot = "已启用" if Path("/etc/runlevels/default/sing-box-hy2").is_symlink() else "已关闭"
         else:
-            code = command("systemctl", "is-enabled", "--quiet", "sing-box-reality.service",
+            code = command("systemctl", "is-enabled", "--quiet", "sing-box-hy2.service",
                            timeout=3, check=False, quiet=True).returncode
             boot = {0: "已启用", 1: "已关闭"}.get(code, "未知")
         status = color("● " + state, "32" if state == "运行中" else "33")
         print(f"\n  服务状态    {status}    开机自启  {boot}")
-        print(f"  监听端口    {port}/TCP    用户数量  {count}")
+        print(f"  监听端口    {port}/UDP    用户数量  {count}")
     except ERRORS as error:
         print(color(f"\n  ! {error}", "33"))
     print(color("\n  ── 用户管理 ──", "36"))
@@ -1672,7 +1671,7 @@ def menu():
                     print(color("编号无效。", "33"))
                     continue
                 client = choices[selected]
-                name, expected_id = client["name"], client["uuid"]
+                name, expected_id = client["name"], client["password"]
                 if input(f"确认删除 {name}？输入 y 确认，回车取消：").strip().lower() != "y":
                     continue
             else:
@@ -1690,7 +1689,7 @@ def menu():
             else:
                 user, user_id = result.split("\t", 1)
                 print(color(f"\n✓ 已保存用户 {user}", "32"))
-                print(f"UUID  {user_id}")
+                print(f"密码  {user_id}")
                 if choice == "2":
                     display_added_link(user_id)
         except (EOFError, KeyboardInterrupt):
@@ -1701,7 +1700,7 @@ def menu():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="管理 sing-box VLESS 用户")
+    parser = argparse.ArgumentParser(description="管理 sing-box Hysteria 2 用户")
     parser.add_argument("--version", action="version", version="xy 2.0.0")
     parser.add_argument("action", nargs="?", choices=("list", "add", "remove", "name-existing"))
     parser.add_argument("name", nargs="?")
@@ -1740,7 +1739,7 @@ XY_MANAGER
 }
 
 main() {
-  printf '\n%s╭──────────────────────────────────────────╮\n│          sing-box · REALITY 安装助手          │\n╰──────────────────────────────────────────╯%s\n' "$C_BLUE" "$C_RESET"
+  printf '\n%s╭──────────────────────────────────────────╮\n│          sing-box · Hysteria 2 安装助手          │\n╰──────────────────────────────────────────╯%s\n' "$C_BLUE" "$C_RESET"
   [ "$(id -u)" -eq 0 ] || fail '请使用 root 执行。'
   [ -r /etc/os-release ] || fail '无法识别系统。'
   # shellcheck source=/dev/null
@@ -1801,17 +1800,17 @@ main() {
   fi
   ok "${PRETTY_NAME:-$ID} / $(uname -m)"
   mkdir -p /opt
-  STAGE=$(mktemp -d /opt/.sing-box-reality-install-stage.XXXXXX)
+  STAGE=$(mktemp -d /opt/.sing-box-hy2-install-stage.XXXXXX)
   trap 'stop_task_timer; rm -rf "$STAGE"' EXIT
   trap 'exit 1' HUP INT TERM
 
   SB_VERSION=v1.14.11
   PACKAGE="sing-box-${SB_VERSION#v}-linux-$SB_ARCH"
   SB_URL="https://github.com/SagerNet/sing-box/releases/download/$SB_VERSION/$PACKAGE.tar.gz"
-  XY_SHA256=66fb1c2dfe39b64b014a15d6c49b6a36b6a268762bdc7836da8a9fe9e0148900
+  XY_SHA256=164e779979c87fa5ce5913925149b2c2178d132c719447a0bb866f2abd15fea6
 
   deps_checked=no
-  if [ -d /opt/.sing-box-reality-install-transaction ] || [ -f /opt/sing-box-reality/.users-pending.json ]; then
+  if [ -d /opt/.sing-box-hy2-install-transaction ] || [ -f /opt/sing-box-hy2/.users-pending.json ]; then
     if ! command -v python3 >/dev/null 2>&1; then
       ensure_dependencies
       deps_checked=yes
@@ -1825,15 +1824,15 @@ main() {
     fail "已存在其他 xy 命令：$existing_xy，已停止以避免冲突。"
   fi
   if [ -L /usr/local/bin/xy ] || { [ -e /usr/local/bin/xy ] &&
-      { [ ! -f /usr/local/bin/xy ] || [ "$(sed -n '2p;2q' /usr/local/bin/xy)" != '# Managed by brian952700/sing-box-reality.' ]; }; }; then
+      { [ ! -f /usr/local/bin/xy ] || [ "$(sed -n '2p;2q' /usr/local/bin/xy)" != '# Managed by brian952700/Hy2.' ]; }; }; then
     fail '已有其他程序管理 /usr/local/bin/xy，已停止，不会覆盖原命令。'
   fi
-  if [ ! -f /opt/sing-box-reality/config.json ]; then
+  if [ ! -f /opt/sing-box-hy2/config.json ]; then
     ask_port
-    ask_reality_target
+    ask_tls_name
     initialize=yes
   else
-    ok '保留已有端口、目标域名、用户和出口配置'
+    ok '保留已有端口、TLS 证书、用户和出口配置'
   fi
 
   section '[2/5] 检查所需依赖'
@@ -1860,9 +1859,9 @@ main() {
     printf '  %s!%s 暂时无法生成链接，请稍后使用 xy 查看。\n' "$C_YELLOW" "$C_RESET" >&2
   fi
   if [ "$SERVICE_MANAGER" = systemd ]; then
-    printf '\n  查看状态：systemctl status sing-box-reality\n  查看日志：journalctl -u sing-box-reality -n 50 --no-pager\n'
+    printf '\n  查看状态：systemctl status sing-box-hy2\n  查看日志：journalctl -u sing-box-hy2 -n 50 --no-pager\n'
   else
-    printf '\n  查看状态：rc-service sing-box-reality status\n'
+    printf '\n  查看状态：rc-service sing-box-hy2 status\n'
   fi
 }
 
