@@ -59,7 +59,7 @@ python3 -c 'import json; print(json.load(open("/opt/sing-box-hy2/config.json"))[
 
 运行中修改用户或出口时，`xy` 会先校验配置，再保存、重启和检查监听。服务明确停止时只保存，启动后生效。服务异常或状态无法确认时暂停写入。若重启失败，`xy` 会尝试回滚。若保存过程中意外中断，下次进入会尝试恢复未确认的变更。发现配置被外部修改时会停止恢复，请先核对 `/opt/sing-box-hy2/config.previous.json`。
 
-完整卸载会删除整个 `/opt/sing-box-hy2` 目录。归属标记冲突时取消卸载。识别到旧版无标记安装或额外文件时，卸载前需再次确认目录。请预先备份要保留的文件。
+完整卸载会删除整个 `/opt/sing-box-hy2` 目录。归属标记冲突时取消卸载。识别到旧版无标记安装或额外文件时，卸载前需再次确认目录。请预先备份要保留的文件。卸载后保留空的 `/opt/.sing-box-hy2-install.lock`，用于让并发操作始终锁定同一个文件。它不含用户数据，也不会阻止重新安装。
 
 ## 连接地址
 
@@ -81,6 +81,8 @@ printf '%s\n' 'proxy.example.com' > /opt/sing-box-hy2/server-address
 出口和规则保存在 `/opt/sing-box-hy2/config.json` 中。请给手工规则使用独立的出口标签，避免复用 `xy-egress-` 前缀。恢复原始路由会移除所选用户的受管绑定，实际出口仍取决于其他路由规则。
 
 VLESS 支持 UUID、TCP/RAW、WebSocket、gRPC、HTTPUpgrade，以及无 TLS、TLS 和 REALITY。packetEncoding=packet 映射为 packetaddr（UDP 目标需为 IP）。本版内核没有等价的 XHTTP / SplitHTTP、REALITY spx、gRPC multi 和自定义 authority，实现中明确拒绝这些链接以及非 none 的 VLESS encryption。SS 支持常见 AEAD/2022 加密与标准、旧式 Base64 链接。带 SS 插件、未知参数或不支持的传输方式会提示错误。脚本在写入前调用当前 sing-box 校验配置，应用失败时尝试恢复原配置与监听。服务原本停止时只保存配置。
+
+**切换后连接超时怎么办？** 修改用户或出口时，运行中的服务会重启。所有用户的旧 QUIC 会话都会失效，包括未更换出口的用户。部分客户端会暂时复用旧会话。请断开并重新连接 Hy2 节点，再用新连接检查出口 IP。仅更新管理程序或重复设置相同出口时无需重连。
 
 出口可达性取决于提供的节点。请在应用后使用选中用户的客户端实际连接确认。
 

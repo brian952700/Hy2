@@ -245,7 +245,8 @@ def restart_and_check(restart, port, progress):
     progress("正在重启 sing-box 服务并检查监听…")
     command(*restart)
     wait_for_listener([port])
-    progress("✓ sing-box 服务已重启，监听端口已就绪。")
+    progress("✓ sing-box 服务已重启，UDP 监听已就绪。")
+    progress("! 重启会断开所有用户的 QUIC 会话。如连接超时，请断开并重新连接 Hy2 客户端。")
 
 
 def sync_root():
@@ -1049,7 +1050,7 @@ def menu():
 
 def main():
     parser = argparse.ArgumentParser(description="管理 sing-box Hysteria 2 用户")
-    parser.add_argument("--version", action="version", version="xy 2.0.0")
+    parser.add_argument("--version", action="version", version="xy 2.0.1")
     parser.add_argument("action", nargs="?", choices=("list", "add", "remove", "name-existing"))
     parser.add_argument("name", nargs="?")
     args = parser.parse_args()

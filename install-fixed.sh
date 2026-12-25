@@ -605,6 +605,8 @@ def update():
         (stage / "show-links").touch()
     print(f"\n── {'升级完成' if previous_install else '安装完成'} ──\n")
     print(f"  监听端口    {port} / UDP")
+    if restart_needed:
+        manager["show_progress"]("! 重启会断开所有用户的 QUIC 会话。如连接超时，请断开并重新连接 Hy2 客户端。")
     print(f"  配置文件    {config}")
     if not previous_install:
         print("  初始用户    admin")
@@ -897,7 +899,8 @@ def restart_and_check(restart, port, progress):
     progress("正在重启 sing-box 服务并检查监听…")
     command(*restart)
     wait_for_listener([port])
-    progress("✓ sing-box 服务已重启，监听端口已就绪。")
+    progress("✓ sing-box 服务已重启，UDP 监听已就绪。")
+    progress("! 重启会断开所有用户的 QUIC 会话。如连接超时，请断开并重新连接 Hy2 客户端。")
 
 
 def sync_root():
@@ -1701,7 +1704,7 @@ def menu():
 
 def main():
     parser = argparse.ArgumentParser(description="管理 sing-box Hysteria 2 用户")
-    parser.add_argument("--version", action="version", version="xy 2.0.0")
+    parser.add_argument("--version", action="version", version="xy 2.0.1")
     parser.add_argument("action", nargs="?", choices=("list", "add", "remove", "name-existing"))
     parser.add_argument("name", nargs="?")
     args = parser.parse_args()
@@ -1807,7 +1810,7 @@ main() {
   SB_VERSION=v1.14.11
   PACKAGE="sing-box-${SB_VERSION#v}-linux-$SB_ARCH"
   SB_URL="https://github.com/SagerNet/sing-box/releases/download/$SB_VERSION/$PACKAGE.tar.gz"
-  XY_SHA256=164e779979c87fa5ce5913925149b2c2178d132c719447a0bb866f2abd15fea6
+  XY_SHA256=6a2e7be125c8c6808ac924002304ff43dcbd6371ba3b7942336e1e778fd38ee9
 
   deps_checked=no
   if [ -d /opt/.sing-box-hy2-install-transaction ] || [ -f /opt/sing-box-hy2/.users-pending.json ]; then
